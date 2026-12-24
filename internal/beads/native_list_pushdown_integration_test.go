@@ -39,12 +39,16 @@ func seedPushdownLedger(t *testing.T, store *NativeDoltStore) {
 		}
 	}
 	for i, s := range seeds {
+		// Two refs over every status and both tiers, and most rows with none,
+		// so an ExternalRef query has matches to keep and rows to drop.
+		externalRef := []string{"SUP-1", "SUP-2", "", ""}[i%4]
 		created, err := store.Create(Bead{
-			Title:     fmt.Sprintf("%s %s %s %d", s.typ, s.assignee, s.status, i),
-			Type:      s.typ,
-			Assignee:  s.assignee,
-			Ephemeral: s.ephemeral,
-			Labels:    s.labels,
+			Title:       fmt.Sprintf("%s %s %s %d", s.typ, s.assignee, s.status, i),
+			Type:        s.typ,
+			Assignee:    s.assignee,
+			Ephemeral:   s.ephemeral,
+			Labels:      s.labels,
+			ExternalRef: externalRef,
 		})
 		if err != nil {
 			t.Fatalf("Create(%+v): %v", s, err)
@@ -77,8 +81,15 @@ func pushdownIntegrationQueries() []ListQuery {
 			ListQuery{Label: "gc:session", Status: "closed", IncludeClosed: true, TierMode: tier},
 			ListQuery{Type: "step", Assignee: "worker", Status: "in_progress", TierMode: tier},
 			ListQuery{Type: "task", Assignees: []string{"worker", ""}, IncludeClosed: true, TierMode: tier},
+			ListQuery{ExternalRef: "SUP-1", IncludeClosed: true, TierMode: tier},
+			ListQuery{ExternalRef: "SUP-2", Status: "open", TierMode: tier},
+			ListQuery{ExternalRef: "SUP-9", IncludeClosed: true, TierMode: tier},
 		)
 	}
+	// Bounded: the shape nativeListLimitPushdown lets carry its limit down.
+	out = append(out,
+		ListQuery{ExternalRef: "SUP-1", IncludeClosed: true, TierMode: TierBoth, Sort: SortCreatedAsc, Limit: 3},
+	)
 	return out
 }
 

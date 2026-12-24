@@ -628,6 +628,9 @@ func (r filteringReader) list(_ context.Context, req issueops.ListRequest) (issu
 		if len(req.Labels) > 0 && !slices.Contains(issue.Labels, req.Labels[0]) {
 			continue
 		}
+		if req.ExternalRef != "" && (issue.ExternalRef == nil || *issue.ExternalRef != req.ExternalRef) {
+			continue
+		}
 		page = append(page, &issueops.IssueWithCounts{Issue: cloneNativeIssueForTest(issue)})
 	}
 	sort.SliceStable(page, func(i, j int) bool { return readerOrderLess(page[i].Issue, page[j].Issue, req) })
@@ -684,6 +687,9 @@ func randomPushdownFixture(rng *rand.Rand, n int) []*beadslib.Issue {
 		if rng.Intn(3) == 0 {
 			issue.Labels = []string{"gc:session"}
 		}
+		if ref := []string{"", "", "SUP-1", "SUP-2"}[rng.Intn(4)]; ref != "" {
+			issue.ExternalRef = &ref
+		}
 		rows = append(rows, issue)
 	}
 	return rows
@@ -710,9 +716,15 @@ func randomPushdownQuery(rng *rand.Rand) ListQuery {
 	case 2:
 		q.Label = "gc:session"
 	}
+	if rng.Intn(3) == 0 {
+		q.ExternalRef = pick("SUP-1", "SUP-2", "SUP-9")
+	}
 	q.Sort = []SortOrder{SortDefault, SortDefault, SortCreatedAsc, SortCreatedDesc}[rng.Intn(4)]
 	if rng.Intn(2) == 0 {
 		q.Limit = 1 + rng.Intn(5)
+		// The aggregate readers' opt-in, so a bounded created-desc read can
+		// carry its limit down too, as orders' RecentRuns does.
+		q.AllowBackingCreatedLimit = rng.Intn(2) == 0
 	}
 	if q.Sort != SortDefault && rng.Intn(3) == 0 {
 		q.SeekAfter = &SeekBoundary{
@@ -1076,3 +1088,60 @@ func sortedBeadIDs(items []Bead) []string {
 	sort.Strings(ids)
 	return ids
 }
+
+// The gc API answers ?external_ref= with a column term (beadListQueryTerms),
+// and the column is indexed (idx_issues_external_ref). Left Go-side, every such
+// call read the whole ledger with all aggregate joins: on srvcity (11.6k
+// issues) that was one of two full reads per mirror lookup, the dominant dolt
+// load (sbf docs-rvib). It must reach the request, on every request of a plan.
+func TestNativeListRequestPushesExternalRef(t *testing.T) {
+	for _, query := range []ListQuery{
+		{ExternalRef: "2017258", IncludeClosed: true, AllowScan: true},
+		{ExternalRef: "2017258", Status: "open", AllowScan: true},
+		{ExternalRef: "2017258", Assignees: []string{"worker", "gc-1"}, AllowScan: true},
+	} {
+		plan := NativeListPlan(query)
+		if len(plan) == 0 {
+			t.Fatalf("NativeListPlan(%+v): empty plan", query)
+		}
+		for _, req := range plan {
+			if req.ExternalRef != query.ExternalRef {
+				t.Errorf("NativeListPlan(%+v): request ExternalRef = %q, want %q", query, req.ExternalRef, query.ExternalRef)
+			}
+			if !NativeListRequestKeyed(req) {
+				t.Errorf("NativeListPlan(%+v): request not keyed, so it reads as a whole-ledger walk", query)
+			}
+		}
+	}
+}
+
+// A bounded ExternalRef read is one the limit pushdown lets through (it admits
+// every status and tier, names no type), so the backing cuts its page BEFORE
+// any Go-side filter. While ExternalRef stayed Go-side, that page could hold
+// only rows of other refs and the answer came back empty although a match
+// existed (the ListQuery.ExternalRef contract: a backend that cannot push it
+// must not limit first). Pushed, the backing pages over matches only.
+func TestNativeDoltStoreBoundedExternalRefListKeepsItsMatch(t *testing.T) {
+	ref := "SUP-1"
+	at := func(s int) time.Time { return time.Date(2026, 10, 1, 0, 0, s, 0, time.UTC) }
+	rows := []*beadslib.Issue{
+		{ID: "gc-001", Title: "older, other ticket", Status: beadslib.StatusOpen, IssueType: "task", CreatedAt: at(1)},
+		{ID: "gc-002", Title: "the mirror", Status: beadslib.StatusClosed, IssueType: "task", CreatedAt: at(2), ClosedAt: ptrTime(at(2)), ExternalRef: &ref},
+		{ID: "gc-003", Title: "newer, other ticket", Status: beadslib.StatusOpen, IssueType: "task", CreatedAt: at(3)},
+	}
+	store := newNativeDoltStoreForTest(&nativeDoltReaderSpy{list: filteringReader{rows: rows}.list})
+	for _, query := range []ListQuery{
+		{ExternalRef: ref, IncludeClosed: true, TierMode: TierBoth, AllowScan: true, Sort: SortCreatedAsc, Limit: 1},
+		{ExternalRef: ref, IncludeClosed: true, TierMode: TierBoth, AllowScan: true, Sort: SortCreatedDesc, Limit: 1, AllowBackingCreatedLimit: true},
+	} {
+		got, err := store.List(query)
+		if err != nil {
+			t.Fatalf("List(sort %v): %v", query.Sort, err)
+		}
+		if ids := beadIDsInOrder(got); !slices.Equal(ids, []string{"gc-002"}) {
+			t.Errorf("List(sort %v, limit 1, external_ref %s) = %v, want [gc-002]", query.Sort, ref, ids)
+		}
+	}
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }
