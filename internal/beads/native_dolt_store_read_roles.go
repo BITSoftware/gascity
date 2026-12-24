@@ -736,7 +736,8 @@ func filterReadyByWorkOutcomeFetchBlockers(ctx context.Context, reader issueops.
 // nativeListRequestFromListQuery projects a ListQuery onto the role's request.
 //
 // Only the predicates that push down EXACTLY travel: a parent, an assignee, one
-// label, the metadata equality map, the created-before bound, the two statuses
+// label, the top-level external_ref, the metadata equality map, the
+// created-before bound, the two statuses
 // that map one-to-one onto a bd status, and a type from the
 // store's pushable set. The plural assignee set is fanned out by NativeListPlan.
 // Everything else stays Go-side, and each has a reason the role's own contract
@@ -776,6 +777,17 @@ func nativeListRequestFromListQuery(query ListQuery, pushableTypes map[string]bo
 	}
 	if query.Label != "" {
 		req.Labels = []string{query.Label}
+	}
+	// external_ref is exact on both sides: the backing renders it as
+	// `external_ref = ?` on the column (indexed, idx_issues_external_ref, and
+	// present on the wisps table too), and ApplyListQuery re-checks the same
+	// equality on Bead.ExternalRef. Pushed, the API's ?external_ref= column
+	// term is an index seek rather than a read of every row; and a bounded
+	// ExternalRef query, which nativeListLimitPushdown lets through, pages
+	// over the matches instead of cutting a page the Go-side filter then
+	// empties.
+	if query.ExternalRef != "" {
+		req.ExternalRef = query.ExternalRef
 	}
 	if len(query.Metadata) > 0 {
 		req.MetadataFields = query.Metadata

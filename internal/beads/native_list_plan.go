@@ -225,6 +225,7 @@ func NativeListRequestKeyed(req issueops.ListRequest) bool {
 		req.ParentID != "" ||
 		req.Assignee != "" ||
 		len(req.Labels) > 0 ||
+		req.ExternalRef != "" ||
 		len(req.MetadataFields) > 0 ||
 		req.CreatedBefore != nil ||
 		req.Status != "" ||

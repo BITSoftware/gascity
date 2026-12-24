@@ -57,6 +57,7 @@ func TestNativeListRequestKeyed(t *testing.T) {
 		{"created before", issueops.ListRequest{CreatedBefore: &created}, true},
 		{"status", issueops.ListRequest{Status: "in_progress"}, true},
 		{"type", issueops.ListRequest{IssueType: "session"}, true},
+		{"external ref", issueops.ListRequest{ExternalRef: "SUP-1"}, true},
 	} {
 		if got := NativeListRequestKeyed(tc.req); got != tc.want {
 			t.Errorf("%s: NativeListRequestKeyed = %v, want %v", tc.name, got, tc.want)
